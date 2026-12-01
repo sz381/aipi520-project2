@@ -15,19 +15,19 @@ This README documents the code and results. Per course rules, the written report
 | | Value |
 |---|---|
 | Labelled trials | 3,618 Phase 3 trials started 2005–2017; 37.7% of their drugs were FDA-approved within 8 years |
-| Split (by start year, grouped by drug) | train ≤2012: 2,168 · validation 2013–14: 579 · **test 2015–17: 871** (503 drugs). Training sets leave out every trial of a drug that is in the set being evaluated |
-| **Final model, test ROC-AUC** | **0.770** [95% CI 0.714–0.817, resampling whole drugs]; PR-AUC 0.651 (base rate 0.377) |
-| Ranking | top 20% of test trials by forecast: **69%** approved; bottom 20%: **7%** |
+| Split (by start year, grouped by drug) | train ≤2012: 2,168 · validation 2013–14: 579 · **test 2015–17: 871** (503 drugs). Every 2005–14 trial of a test drug is held out before any fitting or tuning |
+| **Final model, test ROC-AUC** | **0.768** [95% CI 0.711–0.815, resampling whole drugs]; PR-AUC 0.656 (base rate 0.377) |
+| Ranking | top 20% of test trials by forecast: **69%** approved; bottom 20%: **9%** |
 | Today’s pipeline | 945 running Phase 3 trials (started 2018+, drug not approved yet, 8-year window still open on 2026-11-18) scored in `results/pipeline_forecasts.csv` |
 
 | Model (test ROC-AUC) | |
 |---|---|
 | Best single feature, picked on validation (drug: number of conditions tested) | 0.716 |
 | Logistic regression | 0.765 |
-| Random forest | 0.767 |
-| Gradient boosting | 0.762 |
-| Text only (TF-IDF + logistic regression) | 0.692 |
-| **Final: gradient boosting 70% + text 30%** | **0.770** |
+| Random forest | 0.773 |
+| Gradient boosting | 0.763 |
+| Text only (TF-IDF + logistic regression) | 0.693 |
+| **Final: gradient boosting + text, 50/50** | **0.768** |
 
 For context only (different labels, data and metrics, so not directly comparable): the papers in the course slides report 0.88 ROC-AUC for Phase II→III transition with proprietary multimodal data (InSilico Medicine), Phase III F1 = 0.847 on the TOP benchmark (HINT), and 0.73 AUC for predicting *termination* (Elkin & Zhu).
 
@@ -62,12 +62,12 @@ Deliberately **not** used: actual enrollment, trial status and posted results (k
 
 ## Models and evaluation
 
-- Temporal split, **grouped by drug**; every choice (hyper-parameters, best tree model, text weight, calibration) is made on the validation years, then models are refit on train + validation and the test years are scored **once**.
-- Why grouped: trials of the same drug share one outcome, and a 2012 trial’s label can be decided in 2016, after a 2015 test trial of the same drug started. Without grouping, 187 of 871 test trials had their drug in training, and the training label of the same drug alone predicts their test label with AUC 0.94. Training sets therefore leave out every trial whose focus drug is in the set being evaluated.
-- What this is: a backtest on matured labels. Labels of *other* drugs in training can still be decided after 2015, so it is not a forecast made with only what was known on 2015-01-01; the strict version is reported as a check below.
+- Temporal split, **grouped by drug**. The test drugs are held out first: every 2005–14 trial of a drug that appears in the 2015–17 test set is removed (2,747 → 2,452 development trials). Inside the development set, every choice (hyper-parameters, best tree model, text weight, calibration, baseline feature) is made on the validation years (403 trials), training on ≤2012 trials of other drugs (1,828); then models are refit on the whole development set and the test years are scored **once**.
+- Why grouped: trials of the same drug share one outcome, and a 2012 trial’s label can be decided in 2016, after a 2015 test trial of the same drug started. Without grouping, 187 of 871 test trials had their drug in training, and the training label of the same drug alone predicts their test label with AUC 0.94; 141 test trials also shared their drug with the validation set, which picks the settings.
+- What this is: a backtest on matured labels. Labels of *other* drugs in training can still be decided after 2015, so it is not a forecast made with only what was known on 2015-01-01; a check that refits only on labels decided by 2015 is reported below.
 - Gradient boosting, random forest and logistic regression on the structured features, a TF-IDF text model, and a blend of the best tree model with the text model.
-- Probabilities: a Platt calibration fit on the validation years was the pre-set rule, and it made the test probabilities **worse** (Brier 0.205 vs 0.188 uncalibrated; the top decile forecasts 0.93 and observes 0.72). Validation was easier than test (AUC 0.815 vs 0.770), so the calibration learned too steep a slope. Both are reported; the ranking (AUC) is unaffected. For deployment the calibration is fit on the 2015–17 forecasts, which were close to calibrated already.
-- 95% CIs resample whole drugs (503 drug clusters in test), because trials of one drug are correlated; resampling single trials gives a narrower 0.738–0.801.
+- Probabilities: a Platt calibration fit on the validation years was the pre-set rule, and it made the test probabilities **worse** (Brier 0.210 vs 0.192 uncalibrated; the top decile forecasts 0.96 and observes 0.74). Validation was easier than test (AUC 0.872 vs 0.768), so the calibration learned too steep a slope. Both are reported; the ranking (AUC) is unaffected. For deployment the calibration is fit on the 2015–17 forecasts, which were close to calibrated already.
+- 95% CIs resample whole drugs (503 drug clusters in test), because trials of one drug are correlated; resampling single trials gives a narrower 0.735–0.799.
 
 ## Checks
 
@@ -75,18 +75,18 @@ Every check is reported for the same two models (gradient boosting / final blend
 
 | Check | Gradient boosting | Final |
 |---|---|---|
-| Temporal, grouped by drug (the reported setting) | 0.762 | 0.770 |
-| Temporal, same drugs allowed in training (rejected) | 0.777 | 0.791 |
-| Random 5-fold CV (rejected) | 0.838 | 0.864 |
-| Random 5-fold CV grouped by drug | 0.766 | 0.776 |
-| Strict as of 2015: train only on 2005–06 trials, whose labels were all decided by 2015 (n = 551) | 0.707 | 0.707 |
-| Without fields sponsors often edit later (site lists, outcome counts) | 0.760 | 0.770 |
-| Adding actual enrollment (post-hoc; rejected) | 0.764 | 0.771 |
-| Oncology (n = 131) / non-oncology (n = 740) test trials | 0.729 / 0.773 | 0.754 / 0.782 |
+| Temporal, grouped by drug (the reported setting) | 0.763 | 0.768 |
+| Temporal, same drugs allowed in training (rejected) | 0.782 | 0.794 |
+| Random 5-fold CV (rejected) | 0.839 | 0.860 |
+| Random 5-fold CV grouped by drug | 0.767 | 0.776 |
+| Refit only on 2005–06 trials, whose labels were all decided by 2015 (n = 551; settings reused from the main tuning) | 0.694 | 0.694 |
+| Without fields sponsors often edit later (site lists, outcome counts) | 0.765 | 0.772 |
+| Adding actual enrollment (post-hoc; rejected) | 0.764 | 0.768 |
+| Oncology (n = 131) / non-oncology (n = 740) test trials | 0.746 / 0.770 | 0.778 / 0.778 |
 
-Reading: most of the gap between random CV (0.864) and the reported 0.770 comes from the same drug appearing on both sides (grouped CV 0.776). The strict as-of-2015 setting is lower (0.707), but it trains on 551 trials instead of 2,452, so it mixes “less data” with “no future labels” and cannot separate them.
+Reading: most of the gap between random CV (0.860) and the reported 0.768 comes from the same drug appearing on both sides (grouped CV 0.776). The refit on labels decided by 2015 is lower (0.694), but (a) it trains on 551 trials instead of 2,452, so “less data” and “no later labels” cannot be separated, and (b) its hyper-parameters and blend weight come from the main tuning, which used validation labels decided up to 2022. It is therefore a check on the age of the training labels, **not** a full strict backtest; that would also need tuning on labels known by 2015, leaving too few trials.
 
-Feature-group ablation (gradient boosting): removing **drug history** costs 0.13 AUC; every other group changes it by 0.01 or less.
+Feature-group ablation (gradient boosting): removing **drug history** costs 0.11 AUC; every other group changes it by 0.01 or less.
 
 ## Using it: one trial in, one probability out
 
@@ -95,7 +95,7 @@ python src/predict.py NCT02420821 NCT03104374   # 2015–17 test trials: out-of-
 python src/predict.py --top 20                  # highest forecasts among Phase 3 trials running today
 ```
 
-Test-trial forecasts come from models trained only on trials started up to 2014, without any trial of the same drug. Pipeline forecasts come from models refit on all labelled trials (2005–2017), with calibration fit on the 2015–17 forecasts. Each pipeline trial has two numbers: `probability_at_start` (the model’s forecast at the trial’s start) and `probability_now` (approval in the rest of the 8-year window, given none so far, using the time-to-approval curve of labelled trials; e.g. labelled trials not approved by year 5 were approved later only 10% of the time). The ranking uses `probability_now`. Figure 7 shows each drug’s highest trial forecast, not the drug’s overall chance.
+Test-trial forecasts come from models trained and tuned only on trials started up to 2014, without any trial of the same drug. Pipeline forecasts come from models refit on all labelled trials (2005–2017), with calibration fit on the 2015–17 forecasts. Each pipeline trial has two numbers: `probability_at_start` (the model’s forecast at the trial’s start) and `probability_now` (approval in the rest of the 8-year window, given none so far, using the time-to-approval curve of labelled trials; e.g. labelled trials not approved by year 5 were approved later only 10% of the time). The ranking uses `probability_now`. Figure 7 shows each drug’s highest trial forecast, not the drug’s overall chance.
 
 ## Limitations
 

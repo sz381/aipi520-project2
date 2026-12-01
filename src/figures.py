@@ -200,8 +200,8 @@ def main():
     # every check for the same final model (blend); orange = settings we rejected
     c = M["checks"]
     rows = [("Temporal, drug-grouped (reported)", c["temporal_drug_grouped"]["final"], BLUE),
-            (f"Strict as of 2015: train only 2005–06 (n={c['strict_as_of_2015']['n_train']})",
-             c["strict_as_of_2015"]["final"], BLUE),
+            (f"Train only on labels known by 2015 (n={c['train_labels_decided_by_2015']['n_train']})",
+             c["train_labels_decided_by_2015"]["final"], BLUE),
             ("Without editable fields (sites, outcome counts)", c["without_editable_fields"]["final"], BLUE),
             ("Temporal, same drugs allowed in training", c["temporal_not_grouped"]["final"], ORANGE),
             ("Random 5-fold CV", c["random_5fold_cv"]["final"], ORANGE),

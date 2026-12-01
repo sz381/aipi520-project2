@@ -4,12 +4,14 @@ Evaluation (temporal, grouped by drug): train on trials started <= 2012, choose
 every setting on 2013-14 (validation), then refit on train + validation and score
 the 2015-17 test trials once. Trials of the same drug share one outcome, and a
 training trial's label can be decided years after a later trial started, so a
-model fit on drug X's 2012 trial would "know" how drug X's 2016 trial ends. Every
-training set therefore leaves out the trials whose focus drug appears in the set it
-is evaluated on (validation for tuning, test for the final score). The labels of
-other drugs are still matured 8-year outcomes: this is a backtest on matured
-labels, not a forecast made with only what was known on 2015-01-01; the strict
-version of that is reported as a separate check.
+model fit on drug X's 2012 trial would "know" how drug X's 2016 trial ends. So the
+test drugs are held out first: every 2005-14 trial of a drug that is in the test set
+is dropped from the development data, and tuning, blend weight, calibration and the
+baseline choice all happen inside what is left (tuning also drops training trials
+of validation drugs). The labels of other drugs are still matured 8-year outcomes:
+this is a backtest on matured labels, not a forecast made with only what was known
+on 2015-01-01. A separate check refits on trials whose labels were decided before
+2015, but it reuses the main settings, so it is not a full strict backtest either.
 
 Deployment: after evaluation, the chosen models are refit on all labelled
 trials (2005-2017) and applied to the scoring set (Phase 3 trials started
@@ -90,30 +92,37 @@ def fit_platt(oof, y):
     return LogisticRegression().fit(logit(oof), y)
 
 
-STRICT_TRAIN_BEFORE = pd.Timestamp("2007-01-01")  # 8-year labels decided before 2015-01-01
+LABELS_BY_2015_BEFORE = pd.Timestamp("2007-01-01")  # 8-year labels decided before 2015-01-01
 
 
 def main():
     F = pd.read_parquet(FEATURES_PARQUET)
     L = F[F.set == "labelled"].reset_index(drop=True)
     S = F[F.set == "scoring"].reset_index(drop=True)
-    tr_all, va, te = split(L)
-    # leave out training trials that share a focus drug with the set being evaluated
-    tr = tr_all[~shares_drug(tr_all, va)]                     # for tuning on validation
-    trva_all = pd.concat([tr_all, va])
-    trva = trva_all[~shares_drug(trva_all, te)]               # for the final test score
+    tr_all, va_all, te = split(L)
+    trva_all = pd.concat([tr_all, va_all])
+    # 1) hold out the test drugs first: no trial of a test drug is used for anything
+    #    (fitting, tuning, blend weight, calibration, baseline choice)
+    trva = trva_all[~shares_drug(trva_all, te)]               # development set
+    va = trva[trva.start_date.dt.year > tr_all.start_date.dt.year.max()]
+    # 2) inside the development set, tuning trains on trials whose drug is not in validation
+    tr = trva[trva.start_date.dt.year <= tr_all.start_date.dt.year.max()]
+    tr = tr[~shares_drug(tr, va)]
     groups_te = drug_clusters(te.focus_keys)
     cols = feature_cols(L)
-    R = {"data": {"n_labelled": len(L), "n_train": len(tr_all), "n_val": len(va), "n_test": len(te),
+    R = {"data": {"n_labelled": len(L), "n_train": len(tr_all), "n_val": len(va_all), "n_test": len(te),
+                  "n_val_used_for_tuning": len(va),
                   "n_train_used_for_tuning": len(tr), "n_trainval_used_for_test": len(trva),
                   "n_test_drug_clusters": int(len(np.unique(groups_te))),
                   "n_scoring": len(S), "n_features": len(cols),
-                  "approval_rate": {"all": L.y.mean(), "train": tr_all.y.mean(), "val": va.y.mean(),
+                  "approval_rate": {"all": L.y.mean(), "train": tr_all.y.mean(), "val": va_all.y.mean(),
                                     "test": te.y.mean()}}}
-    print(f"labelled {len(L):,} (train {len(tr_all):,} / val {len(va):,} / test {len(te):,}), "
+    assert not any(shares_drug(d, te).any() for d in (tr, va, trva)), "a test drug leaked into development"
+    print(f"labelled {len(L):,} (train {len(tr_all):,} / val {len(va_all):,} / test {len(te):,}), "
           f"approval rate {L.y.mean():.1%}; scoring {len(S):,}; {len(cols)} features")
-    print(f"  drug-grouped: tuning on {len(tr):,} train trials, test model fit on {len(trva):,} of "
-          f"{len(trva_all):,} train+val trials; {R['data']['n_test_drug_clusters']} drugs in test")
+    print(f"  drug-grouped: test drugs held out -> development {len(trva):,} of {len(trva_all):,}; "
+          f"tuning train {len(tr):,} / val {len(va):,}; "
+          f"{R['data']['n_test_drug_clusters']} drugs in test")
 
     # ---- label sanity checks
     st = L.groupby("overall_status").y.agg(["mean", "size"])
@@ -210,8 +219,9 @@ def main():
         for a, b in splitter.split(L, L.y, g):
             ot[b], of[b] = fit_both(L.iloc[a], L.iloc[b])
         cv[name] = both(ot, of, L.y)
-    strict = trva_all[(trva_all.start_date < STRICT_TRAIN_BEFORE)]
-    strict = strict[~shares_drug(strict, te)]
+    # refit only on trials whose label was decided before 2015 (hyper-parameters and blend
+    # weight are reused from the main tuning, which saw later labels: not a full strict backtest)
+    early = trva[trva.start_date < LABELS_BY_2015_BEFORE]
     c_ed = [c for c in cols if not c.startswith(EDITABLE)]
     onc = te.disease__oncology.values == 1
     R["checks"] = {
@@ -219,7 +229,7 @@ def main():
         "temporal_not_grouped": both(*fit_both(trva_all, te)),
         "n_test_sharing_drug_with_trainval": int(shares_drug(te, trva_all).sum()),
         **cv,
-        "strict_as_of_2015": {"n_train": len(strict), **both(*fit_both(strict, te))},
+        "train_labels_decided_by_2015": {"n_train": len(early), **both(*fit_both(early, te))},
         "without_editable_fields": both(*fit_both(trva, te, c_ed)),
         "with_actual_enrollment": both(*fit_both(trva, te, cols + ["leak_enrollment"])),
         "oncology": {"n": int(onc.sum()), "rate": float(te.y[onc].mean()), **both(test_p[tree][onc], p[onc], te.y[onc])},
