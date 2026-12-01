@@ -1,15 +1,16 @@
 """Step 4: features for every labelled and scoring trial.
 
 Every feature uses only information available on the day the trial STARTED:
-history counts only look at trials that started earlier, and the sponsor /
-condition track records only count earlier Phase 3s (started >= 3 years before)
-whose FDA approval had already happened by then.
+history counts only look at trials that had started AND been publicly registered
+earlier (about 12% of earlier trials were registered only after a later trial had
+started), and the sponsor / condition track records only count earlier Phase 3s
+(public >= 3 years before) whose FDA approval had already happened by then.
 
 Column prefixes are the feature groups (used for ablation):
   design__  sponsor__  geo__  disease__  drug__  elig__  time__
 `text` is the free text for the TF-IDF model, with the trial's own drug names removed
 (records are often edited after approval to add the brand name, which would leak the
-outcome). `leak_enrollment` (actual enrollment, known only after the trial) is kept for
+outcome, and a drug's name would let the model recognise the drug across trials). `leak_enrollment` (actual enrollment, known only after the trial) is kept for
 the leakage check and is never a feature.
 
 Not a feature on purpose: the number of drug *names* in the trial. Approved drugs gain
@@ -28,7 +29,7 @@ import re
 import numpy as np
 import pandas as pd
 
-from common import FEATURES_PARQUET, PHASE3_PARQUET, norm_sponsor
+from common import FEATURES_PARQUET, PHASE3_PARQUET, norm_sponsor, normalize_drug
 from drugs import build_keys, load_trials
 
 EUROPE = {"Germany", "France", "United Kingdom", "Spain", "Italy", "Poland", "Belgium",
@@ -81,10 +82,37 @@ def _num(x, default=np.nan):
     return default if x is None or (isinstance(x, float) and np.isnan(x)) else x
 
 
-def strip_drug_names(text, keys):
-    """Drop words whose normalised form is one of the trial's drug keys ('Rinvoq', 'ABT-494')."""
-    keys = set(keys)
-    return " ".join(w for w in text.split() if re.sub(r"[^a-z0-9]+", "", w.lower()) not in keys)
+def _norm(w):
+    return re.sub(r"[^a-z0-9]+", "", w.lower())
+
+
+def drug_name_words(ivs):
+    """Every word (>= 4 characters) of the trial's drug intervention names and other names:
+    'Kovacaine Mist' -> {kovacaine}, 'ISIS 304801' -> {isis, 304801}."""
+    words = set()
+    for iv in ivs:
+        if iv.get("type") not in ("Drug", "Biological"):
+            continue
+        for name in [_s(iv.get("name"))] + [_s(o) for o in iv.get("other_names", [])]:
+            # skip dose / form / placebo words ('tablets', 'placebo'): normalize_drug drops them
+            words |= {_norm(w) for w in re.split(r"[\s/,;()\[\]+]+", name)
+                      if len(_norm(w)) >= 4 and normalize_drug(w)}
+    return words
+
+
+def strip_drug_names(text, keys, name_words=()):
+    """Remove the trial's drug names from free text: single words that are a drug key or a
+    word of a drug name, and 2-3 word runs that together form a key ('ISIS 304801',
+    'trastuzumab deruxtecan'). Words are split on '/' too ('MK-3475/pembrolizumab')."""
+    keys, name_words = set(keys), set(name_words)
+    toks = [w for w in re.split(r"[\s/]+", text) if w]
+    norm = [_norm(w) for w in toks]
+    drop = [n in keys or n in name_words for n in norm]
+    for size in (2, 3):
+        for i in range(len(toks) - size + 1):
+            if "".join(norm[i:i + size]) in keys:
+                drop[i:i + size] = [True] * size
+    return " ".join(w for w, d in zip(toks, drop) if not d)
 
 
 def count_items(text):
@@ -157,7 +185,8 @@ def main():
     ivkeys, raw_keys, ckeys, _ = build_keys(tr)
     tr["sponsor_key"] = tr["lead_sponsor"].map(norm_sponsor)
     pg = tr["phase"].map(PHASE_GROUP).fillna("na").tolist()
-    t_list, sp_arr = tr["t"].tolist(), tr["sponsor_key"].tolist()
+    # pub = the day a trial had both started and been registered: when it became visible
+    t_list, sp_arr = tr["pub"].tolist(), tr["sponsor_key"].tolist()
 
     # ---- history of every interventional trial, by sponsor / drug / condition
     H = {n: History() for n in ["sp_all", "sp_p3", "dr_all", "dr_p1", "dr_p2", "dr_p3", "dr_p4",
@@ -210,8 +239,9 @@ def main():
     P3 = pd.read_parquet(PHASE3_PARQUET)
     pos = dict(zip(tr["nct_id"], range(len(tr))))
     sp_track, co_track = TrackRecord(), TrackRecord()
-    for nct, t0, a in zip(P3.nct_id, P3.t, P3.approval_date):
+    for nct, a in zip(P3.nct_id, P3.approval_date):
         i = pos[nct]
+        t0 = t_list[i]  # public date
         if sp_arr[i]:
             sp_track.add(sp_arr[i], t0, a)
         for k in ckeys[i]:
@@ -320,7 +350,8 @@ def main():
             "time__start_year": t.year + (t.month - 1) / 12,
             # ---- text for the TF-IDF model
             "text": strip_drug_names(" ".join([title, _s(r.brief_summary),
-                                               " ".join(r.primary_outcome_measures)]), focus),
+                                               " ".join(r.primary_outcome_measures)]),
+                                     focus | set().union(*ivkeys[i], raw_keys[i]), drug_name_words(ivs)),
         })
     F = pd.DataFrame(rows)
     F.to_parquet(FEATURES_PARQUET, index=False)

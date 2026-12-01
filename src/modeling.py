@@ -1,4 +1,5 @@
-"""Modelling utilities: feature groups, temporal split, model factory, tuning, bootstrap CI."""
+"""Modelling utilities: feature groups, temporal split, drug clusters, model factory, tuning,
+bootstrap CI."""
 from __future__ import annotations
 
 import numpy as np
@@ -75,12 +76,41 @@ class TextModel:
         return self.lr.predict_proba(self.vec.transform(df.text))[:, 1]
 
 
-def bootstrap_ci(y, p, n=1000, seed=RANDOM_STATE):
+def drug_clusters(focus_keys):
+    """Cluster id per trial: trials that share any focus-drug key (directly or through a
+    chain of shared keys) are the same drug programme."""
+    parent = {}
+
+    def find(x):
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    for ks in focus_keys:
+        ks = list(ks)
+        for k in ks[1:]:
+            parent[find(k)] = find(ks[0])
+    return np.array([find(list(ks)[0]) for ks in focus_keys])
+
+
+def shares_drug(df, other):
+    """True for rows of df whose focus drug also appears in `other`."""
+    keys = {k for ks in other.focus_keys for k in ks}
+    return df.focus_keys.map(lambda ks: any(k in keys for k in ks)).values
+
+
+def bootstrap_ci(y, p, groups=None, n=1000, seed=RANDOM_STATE):
+    """95% CI. With `groups`, whole drug clusters are resampled (trials of one drug share
+    an outcome, so resampling single trials would understate the uncertainty)."""
     rng = np.random.default_rng(seed)
     y, p = np.asarray(y), np.asarray(p)
+    if groups is None:
+        groups = np.arange(len(y))
+    uniq = np.unique(groups)
+    members = {g: np.flatnonzero(groups == g) for g in uniq}
     aucs, aps = [], []
     for _ in range(n):
-        idx = rng.integers(0, len(y), len(y))
+        idx = np.concatenate([members[g] for g in rng.choice(uniq, len(uniq))])
         if y[idx].min() == y[idx].max():
             continue
         aucs.append(roc_auc_score(y[idx], p[idx]))

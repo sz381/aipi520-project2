@@ -5,10 +5,12 @@
 
 Two kinds of forecast, both made without knowing the outcome:
   test      Phase 3 trials started 2015-17. The model was trained and tuned only on
-            trials started up to 2014, so this is a genuine out-of-sample forecast,
-            shown next to what actually happened.
-  pipeline  Phase 3 trials started 2018+ whose drug has no FDA approval yet. The model
-            was refit on every labelled trial (2005-2017). The outcome is still open.
+            trials started up to 2014, leaving out every trial of the same drug, so
+            this is an out-of-sample forecast, shown next to what actually happened.
+  pipeline  Running Phase 3 trials started 2018+ whose drug has no FDA approval yet and
+            whose 8-year window is still open. The model was refit on every labelled
+            trial (2005-2017). Shown: the chance at the trial's start, and the chance now
+            (approval in the rest of the window, given none so far).
 Other trials (training years, non-industry, no US site, vaccines, ...) are outside the
 model's scope and get no forecast.
 """
@@ -26,7 +28,8 @@ def load():
                                                    "start_date", "focus_keys", "approval_date"])
     test = pd.read_csv(RESULTS_DIR / "test_predictions.csv")[["nct_id", "final", "y"]] \
         .rename(columns={"final": "probability"}).assign(kind="test")
-    pipe = pd.read_csv(RESULTS_DIR / "pipeline_forecasts.csv")[["nct_id", "probability"]] \
+    pipe = pd.read_csv(RESULTS_DIR / "pipeline_forecasts.csv") \
+        .rename(columns={"probability_now": "probability"})[["nct_id", "probability", "probability_at_start"]] \
         .assign(kind="pipeline", y=float("nan"))
     return pd.concat([test, pipe]).merge(F, on="nct_id", how="left")
 
@@ -35,12 +38,13 @@ def show(r):
     print(f"{r.nct_id}  started {r.start_date:%Y}  {r.lead_sponsor}")
     print(f"    {r.brief_title}")
     print(f"    new drug(s): {', '.join(list(r.focus_keys)[:4])}")
-    print(f"    P(FDA approval within 8 years) = {r.probability:.2f}", end="   ")
+    label = "P(FDA approval within 8 years)" if r.kind == "test" else "P(approval in the rest of the 8 years)"
+    print(f"    {label} = {r.probability:.2f}", end="   ")
     if r.kind == "test":
         outcome = f"approved {r.approval_date:%Y-%m}" if r.y == 1 else "not approved within 8 years"
         print(f"[out-of-sample forecast; actual: {outcome}]")
     else:
-        print("[open question: no FDA approval yet]")
+        print(f"[open question; at the trial's start it was {r.probability_at_start:.2f}]")
 
 
 def main(args):

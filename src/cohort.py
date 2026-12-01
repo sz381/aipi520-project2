@@ -5,7 +5,8 @@ Focus drugs. A Phase 3 often combines the new drug with approved ones
 started, it was already FDA-approved, already in a Phase 4 (post-marketing)
 trial, or already in 10+ earlier Phase 3 trials (common drugs whose FDA names
 we may not match, e.g. old chemotherapies). The remaining drugs are the focus
-drugs: the ones whose approval is still open. A drug is one intervention entry
+drugs: the ones whose approval is still open. Earlier trials count only if they were
+already publicly registered before the trial started. A drug is one intervention entry
 (its name plus the other names listed with it, e.g. "GDC-0199, a.k.a. RO5537382"),
 each name expanded by one synonym hop (MK-3475 = pembrolizumab = Keytruda). Rare
 code-name collisions (AT1001 was used for two different drugs) can still mark a new
@@ -56,7 +57,7 @@ def sorted_dates_by_key(df, raw_keys, phases):
     d = collections.defaultdict(list)
     for i in np.flatnonzero(df["phase"].isin(phases).to_numpy()):
         for k in raw_keys[i]:
-            d[k].append(df.at[i, "t"])
+            d[k].append(df.at[i, "pub"])  # only trials public before t count
     return {k: sorted(v) for k, v in d.items()}
 
 

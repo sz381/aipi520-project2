@@ -1,14 +1,24 @@
 """Step 5: train, evaluate, check, and score today's Phase 3 pipeline.
 
-Evaluation (honest, temporal): train on trials started <= 2012, choose every
-setting on 2013-14 (validation), then refit on train + validation and score the
-2015-17 test trials once.
+Evaluation (temporal, grouped by drug): train on trials started <= 2012, choose
+every setting on 2013-14 (validation), then refit on train + validation and score
+the 2015-17 test trials once. Trials of the same drug share one outcome, and a
+training trial's label can be decided years after a later trial started, so a
+model fit on drug X's 2012 trial would "know" how drug X's 2016 trial ends. Every
+training set therefore leaves out the trials whose focus drug appears in the set it
+is evaluated on (validation for tuning, test for the final score). The labels of
+other drugs are still matured 8-year outcomes: this is a backtest on matured
+labels, not a forecast made with only what was known on 2015-01-01; the strict
+version of that is reported as a separate check.
 
 Deployment: after evaluation, the chosen models are refit on all labelled
 trials (2005-2017) and applied to the scoring set (Phase 3 trials started
-2018+ whose drug has no FDA approval yet). Only trials that are still running
-today go into results/pipeline_forecasts.csv: a terminated or long-finished trial
-without approval is not an open question any more.
+2018+ whose drug has no FDA approval yet). Only trials that are still running and
+still inside their 8-year window on the data snapshot date go into
+results/pipeline_forecasts.csv. The model's probability is "at the trial's start";
+a trial that has run for years without approval has less time left, so the file
+also gives `probability_now`: the chance of approval in the rest of the window,
+given no approval so far, using the time-to-approval curve of labelled trials.
 
 Run:  python src/train.py
 Out:  results/metrics.json, results/test_predictions.csv, results/importance.csv,
@@ -24,10 +34,11 @@ import pandas as pd
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
-from sklearn.model_selection import StratifiedKFold
+from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
 
-from common import FEATURES_PARQUET, RANDOM_STATE, RESULTS_DIR
-from modeling import GROUPS, TEXT_C, TextModel, bootstrap_ci, feature_cols, make_model, split, tune
+from common import FEATURES_PARQUET, RANDOM_STATE, RESULTS_DIR, TRIALS_PARQUET, WINDOW_YEARS
+from modeling import (GROUPS, TEXT_C, TextModel, bootstrap_ci, drug_clusters, feature_cols, make_model,
+                      shares_drug, split, tune)
 
 STOP_REASONS = {
     "efficacy / futility": r"futil|efficac|lack of (benefit|response|effect)|did not meet|endpoint|interim",
@@ -79,19 +90,30 @@ def fit_platt(oof, y):
     return LogisticRegression().fit(logit(oof), y)
 
 
+STRICT_TRAIN_BEFORE = pd.Timestamp("2007-01-01")  # 8-year labels decided before 2015-01-01
+
+
 def main():
     F = pd.read_parquet(FEATURES_PARQUET)
     L = F[F.set == "labelled"].reset_index(drop=True)
     S = F[F.set == "scoring"].reset_index(drop=True)
-    tr, va, te = split(L)
-    trva = pd.concat([tr, va])
+    tr_all, va, te = split(L)
+    # leave out training trials that share a focus drug with the set being evaluated
+    tr = tr_all[~shares_drug(tr_all, va)]                     # for tuning on validation
+    trva_all = pd.concat([tr_all, va])
+    trva = trva_all[~shares_drug(trva_all, te)]               # for the final test score
+    groups_te = drug_clusters(te.focus_keys)
     cols = feature_cols(L)
-    R = {"data": {"n_labelled": len(L), "n_train": len(tr), "n_val": len(va), "n_test": len(te),
+    R = {"data": {"n_labelled": len(L), "n_train": len(tr_all), "n_val": len(va), "n_test": len(te),
+                  "n_train_used_for_tuning": len(tr), "n_trainval_used_for_test": len(trva),
+                  "n_test_drug_clusters": int(len(np.unique(groups_te))),
                   "n_scoring": len(S), "n_features": len(cols),
-                  "approval_rate": {"all": L.y.mean(), "train": tr.y.mean(), "val": va.y.mean(),
+                  "approval_rate": {"all": L.y.mean(), "train": tr_all.y.mean(), "val": va.y.mean(),
                                     "test": te.y.mean()}}}
-    print(f"labelled {len(L):,} (train {len(tr):,} / val {len(va):,} / test {len(te):,}), "
+    print(f"labelled {len(L):,} (train {len(tr_all):,} / val {len(va):,} / test {len(te):,}), "
           f"approval rate {L.y.mean():.1%}; scoring {len(S):,}; {len(cols)} features")
+    print(f"  drug-grouped: tuning on {len(tr):,} train trials, test model fit on {len(trva):,} of "
+          f"{len(trva_all):,} train+val trials; {R['data']['n_test_drug_clusters']} drugs in test")
 
     # ---- label sanity checks
     st = L.groupby("overall_status").y.agg(["mean", "size"])
@@ -111,7 +133,8 @@ def main():
     best_feat = max(cols, key=lambda c: abs(oriented_auc(c, va) - 0.5))
     sign = 1 if oriented_auc(best_feat, va) >= 0.5 else -1
     base_te = sign * te[best_feat].fillna(trva[best_feat].median())
-    R["baseline_single_feature"] = {"feature": best_feat, **metrics(te.y, base_te)}
+    R["baseline_single_feature"] = {"feature": best_feat, "roc_auc": roc_auc_score(te.y, base_te),
+                                    "pr_auc": average_precision_score(te.y, base_te)}
 
     # ---- models: tuned on validation, refit on train+val, scored once on test
     params, val_p, test_p = {}, {}, {}
@@ -124,15 +147,22 @@ def main():
     val_p["text"] = TextModel(text_c).fit(tr).predict(va)
     test_p["text"] = TextModel(text_c).fit(trva).predict(te)
     tree = max(["rf", "hgb"], key=lambda k: roc_auc_score(va.y, val_p[k]))
-    w = max([0.0, 0.1, 0.2, 0.3, 0.4, 0.5],
+    w = max([0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7],
             key=lambda w: roc_auc_score(va.y, (1 - w) * val_p[tree] + w * val_p["text"]))
     val_p["final"] = (1 - w) * val_p[tree] + w * val_p["text"]
     test_p["final"] = (1 - w) * test_p[tree] + w * test_p["text"]
+
+    def fit_both(train, test, c=cols):
+        """(tree, final-blend) scores for `test` from models fit on `train` (AUC needs no calibration)."""
+        pt = make_model(tree, params[tree]).fit(train[c], train.y).predict_proba(test[c])[:, 1]
+        return pt, (1 - w) * pt + w * TextModel(text_c).fit(train).predict(test)
+
     R["final_model"] = {"tree": tree, "tree_params": params[tree], "text_C": text_c, "text_weight": w,
                         "calibration": "Platt scaling fit on forward-in-time forecasts (validation years for evaluation, test years for deployment)", "all_params": params}
-    R["models"] = {k: {"val_auc": roc_auc_score(va.y, val_p[k]), **metrics(te.y, test_p[k])}
+    R["models"] = {k: {"val_auc": roc_auc_score(va.y, val_p[k]), **metrics(te.y, test_p[k]),
+                       **bootstrap_ci(te.y.values, test_p[k], groups_te)}
                    for k in ["logreg", "rf", "hgb", "text", "final"]}
-    R["models"]["final"].update(bootstrap_ci(te.y.values, test_p["final"]))
+    R["models"]["final"]["ci_resampling_trials_not_drugs"] = bootstrap_ci(te.y.values, test_p["final"])
     R["models"]["base_rate"] = {"roc_auc": 0.5, "pr_auc": float(te.y.mean()),
                                 "brier": brier_score_loss(te.y, np.full(len(te), trva.y.mean()))}
     # probability calibration (Platt) fit the temporal way: on validation-year forecasts made by
@@ -149,9 +179,9 @@ def main():
     R["calibration"] = calibration(te.y, p)
     f = R["models"]["final"]
     print(f"  final = {tree} + text (w={w}): test AUC {f['roc_auc']:.3f} "
-          f"[{f['roc_auc_ci'][0]:.3f}-{f['roc_auc_ci'][1]:.3f}], PR-AUC {f['pr_auc']:.3f}, "
-          f"Brier {f['brier']:.3f} (uncalibrated {f['brier_uncalibrated']:.3f}) | single-feature baseline {R['baseline_single_feature']['roc_auc']:.3f} "
-          f"({best_feat})")
+          f"[{f['roc_auc_ci'][0]:.3f}-{f['roc_auc_ci'][1]:.3f}, drug-cluster bootstrap], PR-AUC {f['pr_auc']:.3f}, "
+          f"Brier {f['brier']:.3f} (uncalibrated {f['brier_uncalibrated']:.3f}) | single-feature baseline "
+          f"{R['baseline_single_feature']['roc_auc']:.3f} ({best_feat})")
 
     # ---- interpretation (structured tree model)
     m = make_model(tree, params[tree]).fit(trva[cols], trva.y)
@@ -169,32 +199,36 @@ def main():
         p_ = make_model(tree, params[tree]).fit(trva[c], trva.y).predict_proba(te[c])[:, 1]
         R["ablation_change_when_removed"][g] = roc_auc_score(te.y, p_) - R["models"][tree]["roc_auc"]
 
-    # ---- honesty checks
-    oof = np.zeros(len(L))
-    for a, b in StratifiedKFold(5, shuffle=True, random_state=RANDOM_STATE).split(L, L.y):
-        oof[b] = make_model(tree, params[tree]).fit(L[cols].iloc[a], L.y.iloc[a]).predict_proba(L[cols].iloc[b])[:, 1]
-    seen = {k for ks in trva.focus_keys for k in ks}
-    new = ~te.focus_keys.map(lambda ks: any(k in seen for k in ks)).values
-    leak_cols = cols + ["leak_enrollment"]
-    p_leak = make_model(tree, params[tree]).fit(trva[leak_cols], trva.y).predict_proba(te[leak_cols])[:, 1]
+    # ---- checks: every one reported for the tree model AND the final blend
+    def both(pt, pf, y=te.y):
+        return {"tree": roc_auc_score(y, pt), "final": roc_auc_score(y, pf)}
+    groups_all = drug_clusters(L.focus_keys)
+    cv = {}
+    for name, splitter, g in [("random_5fold_cv", StratifiedKFold(5, shuffle=True, random_state=RANDOM_STATE), None),
+                              ("drug_grouped_5fold_cv", StratifiedGroupKFold(5, shuffle=True, random_state=RANDOM_STATE), groups_all)]:
+        ot, of = np.zeros(len(L)), np.zeros(len(L))
+        for a, b in splitter.split(L, L.y, g):
+            ot[b], of[b] = fit_both(L.iloc[a], L.iloc[b])
+        cv[name] = both(ot, of, L.y)
+    strict = trva_all[(trva_all.start_date < STRICT_TRAIN_BEFORE)]
+    strict = strict[~shares_drug(strict, te)]
     c_ed = [c for c in cols if not c.startswith(EDITABLE)]
-    p_ed = make_model(tree, params[tree]).fit(trva[c_ed], trva.y).predict_proba(te[c_ed])[:, 1]
     onc = te.disease__oncology.values == 1
     R["checks"] = {
-        "temporal_test_auc": R["models"][tree]["roc_auc"],
-        "random_5fold_cv_auc": roc_auc_score(L.y, oof),
-        "unseen_drugs": {"n": int(new.sum()), "auc": roc_auc_score(te.y[new], p[new])},
-        "with_actual_enrollment_auc": roc_auc_score(te.y, p_leak),
-        "without_editable_fields_auc": roc_auc_score(te.y, p_ed),
-        "oncology": {"n": int(onc.sum()), "rate": float(te.y[onc].mean()), "auc": roc_auc_score(te.y[onc], p[onc])},
+        "temporal_drug_grouped": both(test_p[tree], p),
+        "temporal_not_grouped": both(*fit_both(trva_all, te)),
+        "n_test_sharing_drug_with_trainval": int(shares_drug(te, trva_all).sum()),
+        **cv,
+        "strict_as_of_2015": {"n_train": len(strict), **both(*fit_both(strict, te))},
+        "without_editable_fields": both(*fit_both(trva, te, c_ed)),
+        "with_actual_enrollment": both(*fit_both(trva, te, cols + ["leak_enrollment"])),
+        "oncology": {"n": int(onc.sum()), "rate": float(te.y[onc].mean()), **both(test_p[tree][onc], p[onc], te.y[onc])},
         "non_oncology": {"n": int((~onc).sum()), "rate": float(te.y[~onc].mean()),
-                         "auc": roc_auc_score(te.y[~onc], p[~onc])},
+                         **both(test_p[tree][~onc], p[~onc], te.y[~onc])},
     }
-    c = R["checks"]
-    print(f"  random CV {c['random_5fold_cv_auc']:.3f} vs temporal {c['temporal_test_auc']:.3f} | "
-          f"unseen drugs {c['unseen_drugs']['auc']:.3f} (n={c['unseen_drugs']['n']}) | "
-          f"+actual enrollment {c['with_actual_enrollment_auc']:.3f} | without editable fields "
-          f"{c['without_editable_fields_auc']:.3f} | oncology {c['oncology']['auc']:.3f}")
+    for k, v in R["checks"].items():
+        if isinstance(v, dict):
+            print(f"  check {k:26s} tree {v['tree']:.3f}  final {v['final']:.3f}" + (f"  (n_train={v['n_train']})" if "n_train" in v else ""))
     pd.DataFrame({"nct_id": te.nct_id, "y": te.y, "final": p, "final_uncalibrated": p_raw,
                   **{k: test_p[k] for k in ["logreg", "rf", "hgb", "text"]}}) \
         .to_csv(RESULTS_DIR / "test_predictions.csv", index=False)
@@ -206,16 +240,30 @@ def main():
     # forward-in-time holdout, so the deployment calibration is fit on them
     platt_all = fit_platt(p_raw, te.y)
     raw = (1 - w) * tree_all.predict_proba(S[cols])[:, 1] + w * text_all.predict(S)
-    S["probability"] = platt_all.predict_proba(logit(raw))[:, 1]
-    S = S[S.overall_status.isin(ONGOING)].reset_index(drop=True)
+    S["probability_at_start"] = platt_all.predict_proba(logit(raw))[:, 1]
+    as_of = pd.read_parquet(TRIALS_PARQUET, columns=["first_submitted"]).first_submitted.max()
+    window = pd.Timedelta(days=round(365.25 * WINDOW_YEARS))
+    S = S[S.overall_status.isin(ONGOING) & (S.start_date <= as_of) & (S.start_date + window > as_of)] \
+        .reset_index(drop=True)
+    # P(approved in the rest of the window | not approved yet) = p (1 - G(a)) / (1 - p G(a)),
+    # G(a) = share of approved labelled trials that were approved within a years of the start
+    lag = np.sort(((L.approval_date - L.start_date).dt.days / 365.25)[L.y == 1].values)
+    S["years_since_start"] = (as_of - S.start_date).dt.days / 365.25
+    G = np.searchsorted(lag, S.years_since_start.values, side="right") / len(lag)
+    p0 = S.probability_at_start.values
+    S["probability_now"] = p0 * (1 - G) / (1 - p0 * G)
     S.assign(focus_drugs=S.focus_keys.map(lambda ks: ", ".join(ks[:4])), start_year=S.start_date.dt.year) \
-        .sort_values("probability", ascending=False)[
-        ["nct_id", "probability", "brief_title", "lead_sponsor", "start_year", "overall_status", "focus_drugs"]] \
+        .sort_values("probability_now", ascending=False)[
+        ["nct_id", "probability_now", "probability_at_start", "years_since_start", "brief_title",
+         "lead_sponsor", "start_year", "overall_status", "focus_drugs"]] \
         .to_csv(RESULTS_DIR / "pipeline_forecasts.csv", index=False)
-    R["pipeline"] = {"n": len(S), "mean_probability": float(S.probability.mean())}
+    R["pipeline"] = {"as_of": str(as_of.date()), "n": len(S),
+                     "mean_probability_at_start": float(S.probability_at_start.mean()),
+                     "mean_probability_now": float(S.probability_now.mean())}
 
     json.dump(R, open(RESULTS_DIR / "metrics.json", "w"), indent=2, default=float)
-    print(f"wrote metrics.json, test_predictions.csv, importance.csv, pipeline_forecasts.csv ({len(S):,} forecasts)")
+    print(f"wrote metrics.json, test_predictions.csv, importance.csv, pipeline_forecasts.csv "
+          f"({len(S):,} forecasts as of {as_of.date()})")
 
 
 if __name__ == "__main__":

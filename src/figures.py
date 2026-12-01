@@ -13,9 +13,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from sklearn.metrics import roc_auc_score
 
-from common import FEATURES_PARQUET, RANDOM_STATE, RESULTS_DIR
+from common import FEATURES_PARQUET, RESULTS_DIR
 
 SURFACE, INK, INK2, MUTED, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#a3a29b", "#e6e5e1"
 BLUE, ORANGE, AQUA = "#2a78d6", "#eb6834", "#1baf7a"
@@ -100,16 +99,6 @@ def save(fig, name):
     print("wrote", name)
 
 
-def boot_ci(y, p, n=1000):
-    rng = np.random.default_rng(RANDOM_STATE)
-    a = []
-    for _ in range(n):
-        i = rng.integers(0, len(y), len(y))
-        if y[i].min() != y[i].max():
-            a.append(roc_auc_score(y[i], p[i]))
-    return np.percentile(a, [2.5, 97.5])
-
-
 def label_bars(ax, bars, fmt):
     for r in bars:
         ax.text(r.get_x() + r.get_width() / 2, r.get_height() + 0.01, fmt.format(r.get_height()),
@@ -118,15 +107,13 @@ def label_bars(ax, bars, fmt):
 
 def main():
     M = json.load(open(RESULTS_DIR / "metrics.json"))
-    P = pd.read_csv(RESULTS_DIR / "test_predictions.csv")
-    y = P.y.values
     base_rate = M["data"]["approval_rate"]["test"]
 
     # ---- fig1: model comparison, test ROC-AUC with 95% CI
     order = ["logreg", "rf", "hgb", "text", "final"]
     fig, ax = plt.subplots(figsize=(10, 4.8))
     b = M["baseline_single_feature"]
-    rows = [("baseline", b["roc_auc"], None)] + [(k, roc_auc_score(y, P[k]), boot_ci(y, P[k].values)) for k in order]
+    rows = [("baseline", b["roc_auc"], None)] + [(k, M["models"][k]["roc_auc"], M["models"][k]["roc_auc_ci"]) for k in order]
     for i, (k, auc, ci) in enumerate(rows):
         c = BLUE if k == "final" else MUTED
         if ci is not None:
@@ -139,7 +126,7 @@ def main():
     ax.set_ylim(len(rows) - 0.5, -0.9)
     ax.grid(axis="y", visible=False)
     ax.set_xlim(0.48, 0.92)
-    ax.set_xlabel("Test ROC-AUC (Phase 3 trials started 2015–2017), 95% bootstrap CI")
+    ax.set_xlabel("Test ROC-AUC (trials started 2015–17), 95% CI resampling whole drugs")
     ax.set_title("Predicting FDA approval from a Phase 3 trial")
     save(fig, "fig1_models.png")
 
@@ -210,13 +197,17 @@ def main():
     save(fig, "fig5_label_check.png")
 
     # ---- fig6: honesty checks
+    # every check for the same final model (blend); orange = settings we rejected
     c = M["checks"]
-    rows = [("Temporal split (honest)", c["temporal_test_auc"], BLUE),
-            ("Random 5-fold CV", c["random_5fold_cv_auc"], ORANGE),
-            (f"Drugs unseen in training (n={c['unseen_drugs']['n']})", c["unseen_drugs"]["auc"], BLUE),
-            ("Without editable fields (sites, outcome counts)", c["without_editable_fields_auc"], BLUE),
-            ("+ actual enrollment (post-hoc, leaky)", c["with_actual_enrollment_auc"], ORANGE)]
-    fig, ax = plt.subplots(figsize=(10, 4.4))
+    rows = [("Temporal, drug-grouped (reported)", c["temporal_drug_grouped"]["final"], BLUE),
+            (f"Strict as of 2015: train only 2005–06 (n={c['strict_as_of_2015']['n_train']})",
+             c["strict_as_of_2015"]["final"], BLUE),
+            ("Without editable fields (sites, outcome counts)", c["without_editable_fields"]["final"], BLUE),
+            ("Temporal, same drugs allowed in training", c["temporal_not_grouped"]["final"], ORANGE),
+            ("Random 5-fold CV", c["random_5fold_cv"]["final"], ORANGE),
+            ("Random 5-fold CV, grouped by drug", c["drug_grouped_5fold_cv"]["final"], ORANGE),
+            ("+ actual enrollment (post-hoc)", c["with_actual_enrollment"]["final"], ORANGE)]
+    fig, ax = plt.subplots(figsize=(10, 5.2))
     yy = np.arange(len(rows))
     ax.barh(yy, [r[1] for r in rows], height=0.6, color=[r[2] for r in rows])
     for yi, r in zip(yy, rows):
@@ -225,13 +216,14 @@ def main():
     ax.invert_yaxis()
     ax.grid(axis="y", visible=False)
     ax.set_xlim(0.5, max(r[1] for r in rows) + 0.05)
-    ax.set_xlabel("ROC-AUC")
-    ax.set_title("Honesty checks (orange = rejected)")
+    ax.set_xlabel("ROC-AUC of the final model")
+    ax.set_title("Checks (orange = rejected setting)")
     save(fig, "fig6_checks.png")
 
     # ---- fig7: today's pipeline
-    # one row per drug (the label is drug-level): its highest forecast across running Phase 3s
-    S = pd.read_csv(RESULTS_DIR / "pipeline_forecasts.csv")
+    # one row per drug: the highest forecast among its running Phase 3s (a trial-level
+    # number, not the drug's overall chance), as of the data snapshot
+    S = pd.read_csv(RESULTS_DIR / "pipeline_forecasts.csv").rename(columns={"probability_now": "probability"})
     keys = pd.read_parquet(FEATURES_PARQUET, columns=["nct_id", "focus_keys"])
     S = S.merge(keys, on="nct_id").assign(drug=lambda d: d.focus_keys.map(display_name))
     D = (S.sort_values("probability", ascending=False).groupby("drug", sort=False)
@@ -250,8 +242,8 @@ def main():
     ax.grid(axis="y", visible=False)
     ax.xaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0, decimals=0))
     ax.set_xlim(0, min(1.0, S.probability.max() + 0.12))
-    ax.set_xlabel("Predicted probability of FDA approval within 8 years of trial start")
-    ax.set_title("Running Phase 3s today: top 15 drugs")
+    ax.set_xlabel("Highest trial forecast: P(approval before the trial's 8-year mark)")
+    ax.set_title(f"Running Phase 3s on {M['pipeline']['as_of']}: top 15 drugs")
     save(fig, "fig7_pipeline.png")
 
 

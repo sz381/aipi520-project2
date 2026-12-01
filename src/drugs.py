@@ -82,9 +82,13 @@ def learn_synonyms(per_trial_ivkeys):
 
 
 def load_trials(columns=None):
-    """All interventional trials with a usable start time `t` (start date, else registration)."""
+    """All interventional trials with a usable start time `t` (start date, else registration)
+    and `pub`, the first day the trial had both started and been publicly registered.
+    History features count a trial only from `pub` on: some sponsors register trials
+    years after they start, and such records were not visible at the time."""
     df = pd.read_parquet(TRIALS_PARQUET, columns=columns)
     df["t"] = df["start_date"].fillna(df["first_submitted"])
+    df["pub"] = df[["t", "first_submitted"]].max(axis=1)
     return df[df["t"].notna()].reset_index(drop=True)
 
 

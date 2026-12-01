@@ -78,6 +78,10 @@ GENERIC_DRUG_KEYS = {
     "taxane", "taxanes", "platinum", "anthracycline", "anthracyclines", "steroid", "steroids",
     "corticosteroid", "corticosteroids", "antibiotic", "antibiotics", "nsaid", "nsaids", "opioid",
     "opioids", "statin", "statins", "biologic", "biologics", "immunotherapy", "hormonetherapy",
+    # ordinary words / procedures / regimens that end up as intervention names
+    "administration", "blinded", "test", "approach", "lead", "dual", "pulse", "tyrosine", "lambda",
+    "chop", "flag", "colonoscopy", "cystectomy", "herniorrhaphy", "chromatography", "metabolism",
+    "skin", "zero", "preventive", "buffer", "substudy", "tab",
 }
 _PLACEBO_RE = re.compile(r"placebo|sham|vehicle|saline")
 
