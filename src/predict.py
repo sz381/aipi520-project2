@@ -1,0 +1,62 @@
+"""Step 7: one trial in, one probability out.
+
+  python src/predict.py NCT02420821 NCT04368728   # look up specific trials
+  python src/predict.py --top 20                  # highest forecasts for today's open Phase 3s
+
+Two kinds of forecast, both made without knowing the outcome:
+  test      Phase 3 trials started 2015-17. The model was trained and tuned only on
+            trials started up to 2014, so this is a genuine out-of-sample forecast,
+            shown next to what actually happened.
+  pipeline  Phase 3 trials started 2018+ whose drug has no FDA approval yet. The model
+            was refit on every labelled trial (2005-2017). The outcome is still open.
+Other trials (training years, non-industry, no US site, vaccines, ...) are outside the
+model's scope and get no forecast.
+"""
+from __future__ import annotations
+
+import sys
+
+import pandas as pd
+
+from common import FEATURES_PARQUET, RESULTS_DIR
+
+
+def load():
+    F = pd.read_parquet(FEATURES_PARQUET, columns=["nct_id", "brief_title", "lead_sponsor",
+                                                   "start_date", "focus_keys", "approval_date"])
+    test = pd.read_csv(RESULTS_DIR / "test_predictions.csv")[["nct_id", "final", "y"]] \
+        .rename(columns={"final": "probability"}).assign(kind="test")
+    pipe = pd.read_csv(RESULTS_DIR / "pipeline_forecasts.csv")[["nct_id", "probability"]] \
+        .assign(kind="pipeline", y=float("nan"))
+    return pd.concat([test, pipe]).merge(F, on="nct_id", how="left")
+
+
+def show(r):
+    print(f"{r.nct_id}  started {r.start_date:%Y}  {r.lead_sponsor}")
+    print(f"    {r.brief_title}")
+    print(f"    new drug(s): {', '.join(list(r.focus_keys)[:4])}")
+    print(f"    P(FDA approval within 8 years) = {r.probability:.2f}", end="   ")
+    if r.kind == "test":
+        outcome = f"approved {r.approval_date:%Y-%m}" if r.y == 1 else "not approved within 8 years"
+        print(f"[out-of-sample forecast; actual: {outcome}]")
+    else:
+        print("[open question: no FDA approval yet]")
+
+
+def main(args):
+    P = load()
+    if args[:1] == ["--top"]:
+        n = int(args[1]) if len(args) > 1 else 20
+        for r in P[P.kind == "pipeline"].sort_values("probability", ascending=False).head(n).itertuples():
+            show(r)
+        return
+    for nct in args:
+        hit = P[P.nct_id == nct.upper()]
+        if hit.empty:
+            print(f"{nct}: no forecast (outside the model's scope: see the docstring)")
+        for r in hit.itertuples():
+            show(r)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:] or ["--top", "10"])
