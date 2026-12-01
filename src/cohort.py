@@ -1,12 +1,17 @@
 """Step 3: every Phase 3 drug trial, its new ("focus") drugs, and the FDA label.
 
+Prediction time. A forecast is made when the trial is first publicly visible: the
+later of its start date and its registration date (44% of trials are registered
+after they start, 4% more than a month after). Everything below is "as of" that day.
+
 Focus drugs. A Phase 3 often combines the new drug with approved ones
-("drug X + docetaxel"). A drug in the trial is *background* if, when the trial
-started, it was already FDA-approved, already in a Phase 4 (post-marketing)
+("drug X + docetaxel"). A drug in the trial is *background* if, at prediction time,
+it was already FDA-approved, already in a Phase 4 (post-marketing)
 trial, or already in 10+ earlier Phase 3 trials (common drugs whose FDA names
 we may not match, e.g. old chemotherapies). The remaining drugs are the focus
 drugs: the ones whose approval is still open. Earlier trials count only if they were
-already publicly registered before the trial started. A drug is one intervention entry
+already publicly registered before the prediction time. A trial whose drug was
+approved between its start and its registration has no open question and drops out. A drug is one intervention entry
 (its name plus the other names listed with it, e.g. "GDC-0199, a.k.a. RO5537382"),
 each name expanded by one synonym hop (MK-3475 = pembrolizumab = Keytruda). Rare
 code-name collisions (AT1001 was used for two different drugs) can still mark a new
@@ -19,6 +24,9 @@ Sets.
   labelled  industry lead sponsor, at least one US site, started 2005-2017,
             Completed or Terminated, not a vaccine / blood / cell / gene product
             (CBER products are not in Drugs@FDA), purpose not diagnostic etc.
+  status_check  same as labelled but with another final status (unknown, active,
+            suspended...): its 8-year label is also fully observed. Used only for a
+            sensitivity check of the Completed / Terminated restriction.
   scoring   same filters but started 2018-2026, not withdrawn, and the focus
             drug has no FDA approval yet: today's open questions.
 All Phase 3 drug trials with a focus drug are kept (every sponsor, every
@@ -79,7 +87,7 @@ def main():
     for i in np.flatnonzero((df["phase"] == "Phase 3").to_numpy()):
         if not ivkeys[i]:
             continue  # no Drug / Biological intervention
-        t = df.at[i, "t"]
+        t, t_pred = df.at[i, "t"], df.at[i, "pub"]   # start; prediction time (start or registration)
         # one group per intervention entry: its name + other names are ONE drug
         # ("GDC-0199, a.k.a. RO5537382" -> venetoclax), each name expanded one synonym hop;
         # MeSH terms not covered by an entry form their own groups
@@ -89,9 +97,9 @@ def main():
         focus, n_groups, n_background = set(), 0, 0
         for g in groups:
             n_groups += 1
-            approved_before = any(x in first and first[x] < t for x in g)
-            established = max(n_before(p3_dates, x, t) for x in g) >= ESTABLISHED_MIN_P3
-            marketed = any(n_before(p4_dates, x, t) > 0 for x in g)
+            approved_before = any(x in first and first[x] < t_pred for x in g)
+            established = max(n_before(p3_dates, x, t_pred) for x in g) >= ESTABLISHED_MIN_P3
+            marketed = any(n_before(p4_dates, x, t_pred) > 0 for x in g)
             if approved_before or established or marketed:
                 n_background += 1
             else:
@@ -115,6 +123,8 @@ def main():
                      & ~P["primary_purpose"].isin(EXCLUDED_PURPOSES))
     P["in_labelled"] = (common_filter & year.between(*LABELLED_START_YEARS)
                         & P["overall_status"].isin(["Completed", "Terminated"]))
+    P["in_status_check"] = (common_filter & year.between(*LABELLED_START_YEARS)
+                            & ~P["overall_status"].isin(["Completed", "Terminated", "Withdrawn"]))
     P["in_scoring"] = (common_filter & year.between(*SCORING_START_YEARS)
                        & (P["overall_status"] != "Withdrawn") & P["approval_date"].isna())
     P = P.drop(columns=["countries", "official_title"])
@@ -124,6 +134,8 @@ def main():
     print(f"Phase 3 drug trials with a focus drug: {len(P):,}")
     print(f"labelled set: {len(L):,} trials, {L.y.mean():.1%} approved within {WINDOW_YEARS} yr")
     print(L.groupby("overall_status").y.agg(["mean", "size"]).round(3).to_string())
+    print(f"status-check set (other final statuses): {P.in_status_check.sum():,} trials, "
+          f"{P[P.in_status_check].y.mean():.1%} approved")
     print(f"scoring set (started {SCORING_START_YEARS[0]}+, not approved yet): {P.in_scoring.sum():,} trials")
     for name in ["secukinumab", "semaglutide", "vericiguat", "naldemedine", "upadacitinib",
                  "evacetrapib", "solanezumab", "bitopertin"]:

@@ -10,6 +10,7 @@ import json
 import matplotlib
 
 matplotlib.use("Agg")
+import matplotlib.patches
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -142,25 +143,26 @@ def main():
     ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0, decimals=0))
     ax.set_ylim(0, max(q) * 1.18)
     ax.set_ylabel("Share FDA-approved within 8 years")
-    ax.set_title("Test trials ranked by predicted probability")
+    ax.set_title("Test trials ranked by model score")
     save(fig, "fig2_hit_rates.png")
 
     # ---- fig3: calibration
-    cal = M["calibration"]
+    # both versions on test; the final model's version (chosen on validation) is drawn in blue
+    fm, used_platt = M["models"]["final"], M["final_model"]["calibration_choice"]["use_platt"]
+    curves = [("raw blend", M["calibration_uncalibrated"], fm["brier_uncalibrated"], not used_platt),
+              ("Platt-calibrated", M["calibration_platt"], fm["brier_platt"], used_platt)]
     fig, ax = plt.subplots(figsize=(6.4, 6))
-    mp, ob = [c["mean_pred"] for c in cal], [c["observed"] for c in cal]
-    lim = max(0.85, max(mp + ob) + 0.05)
+    lim = max(0.85, max(c[k] for _, cal, _, _ in curves for c in cal for k in ("mean_pred", "observed")) + 0.05)
     ax.plot([0, lim], [0, lim], color=MUTED, lw=1.2, ls="--", label="perfect calibration")
-    cu = M["calibration_uncalibrated"]
-    ax.plot([c["mean_pred"] for c in cu], [c["observed"] for c in cu], "o-", color=MUTED, lw=2, ms=7,
-            label=f"before calibration (Brier {M['models']['final']['brier_uncalibrated']:.3f})")
-    ax.plot(mp, ob, "o-", color=BLUE, lw=2.5, ms=9, markeredgecolor=SURFACE, markeredgewidth=2,
-            label=f"after calibration (Brier {M['models']['final']['brier']:.3f})")
+    for name, cal, brier, used in curves:
+        ax.plot([c["mean_pred"] for c in cal], [c["observed"] for c in cal], "o-",
+                color=BLUE if used else MUTED, lw=2.5 if used else 2, ms=9 if used else 7,
+                label=f"{name} (Brier {brier:.3f}){' - final model' if used else ''}")
     ax.set_xlim(0, lim), ax.set_ylim(0, lim)
     ax.set_aspect("equal")
     ax.set_xlabel("Predicted probability (test deciles)")
     ax.set_ylabel("Observed approval rate")
-    ax.set_title("Are the probabilities honest?")
+    ax.set_title("Calibration on the test years")
     ax.legend(loc="upper left", fontsize=12)
     save(fig, "fig3_calibration.png")
 
@@ -196,18 +198,23 @@ def main():
     ax.set_title("Label check: approval rate by trial status")
     save(fig, "fig5_label_check.png")
 
-    # ---- fig6: honesty checks
-    # every check for the same final model (blend); orange = settings we rejected
+    # ---- fig6: checks, all for the final model (blend)
+    # blue = the reported setting and variations of it; orange = settings that let outcome
+    # information reach the model (same drug on both sides, or a post-hoc field)
     c = M["checks"]
     rows = [("Temporal, drug-grouped (reported)", c["temporal_drug_grouped"]["final"], BLUE),
+            (f"Test trials registered within 30 days (n={c['registered_within_30_days']['n']})",
+             c["registered_within_30_days"]["final"], BLUE),
+            (f"+ {c['with_other_status_trials']['n_added']} trials with other final statuses",
+             c["with_other_status_trials"]["final"], BLUE),
+            ("Without editable fields (sites, outcome counts)", c["without_editable_fields"]["final"], BLUE),
+            ("Random 5-fold CV, grouped by drug", c["drug_grouped_5fold_cv"]["final"], BLUE),
             (f"Train only on labels known by 2015 (n={c['train_labels_decided_by_2015']['n_train']})",
              c["train_labels_decided_by_2015"]["final"], BLUE),
-            ("Without editable fields (sites, outcome counts)", c["without_editable_fields"]["final"], BLUE),
             ("Temporal, same drugs allowed in training", c["temporal_not_grouped"]["final"], ORANGE),
             ("Random 5-fold CV", c["random_5fold_cv"]["final"], ORANGE),
-            ("Random 5-fold CV, grouped by drug", c["drug_grouped_5fold_cv"]["final"], ORANGE),
             ("+ actual enrollment (post-hoc)", c["with_actual_enrollment"]["final"], ORANGE)]
-    fig, ax = plt.subplots(figsize=(10, 5.2))
+    fig, ax = plt.subplots(figsize=(10, 6))
     yy = np.arange(len(rows))
     ax.barh(yy, [r[1] for r in rows], height=0.6, color=[r[2] for r in rows])
     for yi, r in zip(yy, rows):
@@ -217,7 +224,10 @@ def main():
     ax.grid(axis="y", visible=False)
     ax.set_xlim(0.5, max(r[1] for r in rows) + 0.05)
     ax.set_xlabel("ROC-AUC of the final model")
-    ax.set_title("Checks (orange = rejected setting)")
+    ax.legend(handles=[matplotlib.patches.Patch(color=BLUE, label="reported setting & variants"),
+                       matplotlib.patches.Patch(color=ORANGE, label="outcome info leaks in")],
+              loc="lower left", bbox_to_anchor=(0, 1.0), ncol=2, fontsize=11, frameon=False)
+    ax.set_title("Checks", pad=34)
     save(fig, "fig6_checks.png")
 
     # ---- fig7: today's pipeline
@@ -242,7 +252,7 @@ def main():
     ax.grid(axis="y", visible=False)
     ax.xaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0, decimals=0))
     ax.set_xlim(0, min(1.0, S.probability.max() + 0.12))
-    ax.set_xlabel("Highest trial forecast: P(approval before the trial's 8-year mark)")
+    ax.set_xlabel("Highest trial score: chance of approval before the trial's 8-year mark")
     ax.set_title(f"Running Phase 3s on {M['pipeline']['as_of']}: top 15 drugs")
     save(fig, "fig7_pipeline.png")
 

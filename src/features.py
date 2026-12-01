@@ -1,6 +1,7 @@
 """Step 4: features for every labelled and scoring trial.
 
-Every feature uses only information available on the day the trial STARTED:
+Prediction time = the later of the trial's start and its registration (the first day
+it is publicly visible). Every history feature uses only what was public by then:
 history counts only look at trials that had started AND been publicly registered
 earlier (about 12% of earlier trials were registered only after a later trial had
 started), and the sponsor / condition track records only count earlier Phase 3s
@@ -249,13 +250,13 @@ def main():
     sp_track.freeze(), co_track.freeze()
 
     # ---- one row per labelled / scoring trial
-    keep = P3[P3.in_labelled | P3.in_scoring][["nct_id", "focus_keys", "n_drug_groups",
-                                               "n_background_drugs", "approval_date", "y",
-                                               "in_labelled"]]
+    keep = P3[P3.in_labelled | P3.in_scoring | P3.in_status_check][
+        ["nct_id", "focus_keys", "n_drug_groups", "n_background_drugs", "approval_date", "y",
+         "in_labelled", "in_status_check"]]
     d = keep.merge(tr, on="nct_id")
     rows = []
     for r in d.itertuples(index=False):
-        i, t = pos[r.nct_id], r.t
+        i, t, start = pos[r.nct_id], r.pub, r.t   # t = prediction time
         ivs, arms = json.loads(r.interventions_json), json.loads(r.arms_json)
         arm_types = [a.get("type") or "" for a in arms]
         iv_types = [iv.get("type") or "" for iv in ivs]
@@ -272,8 +273,11 @@ def main():
         sp_n, sp_ok = sp_track.get([r.sponsor_key] if r.sponsor_key else [], t)
         co_n, co_ok = co_track.get(ckeys[i], t)
         rows.append({
-            "nct_id": r.nct_id, "set": "labelled" if r.in_labelled else "scoring",
-            "y": r.y if r.in_labelled else np.nan, "start_date": t, "approval_date": r.approval_date,
+            "nct_id": r.nct_id,
+            "set": "labelled" if r.in_labelled else "status_check" if r.in_status_check else "scoring",
+            "y": r.y if (r.in_labelled or r.in_status_check) else np.nan,
+            "start_date": start, "prediction_date": t, "approval_date": r.approval_date,
+            "registered_days_after_start": (r.first_submitted - start).days,
             "overall_status": r.overall_status, "why_stopped": r.why_stopped,
             "lead_sponsor": r.lead_sponsor, "sponsor_key": r.sponsor_key, "brief_title": r.brief_title,
             "focus_keys": sorted(focus), "leak_enrollment": np.log1p(_num(r.enrollment)),
@@ -347,7 +351,7 @@ def main():
             "elig__gender_all": float(r.gender == "All"),
             "elig__healthy_volunteers": float(r.healthy_volunteers in ("Accepts Healthy Volunteers", "Yes")),
             # ---- time
-            "time__start_year": t.year + (t.month - 1) / 12,
+            "time__start_year": start.year + (start.month - 1) / 12,
             # ---- text for the TF-IDF model
             "text": strip_drug_names(" ".join([title, _s(r.brief_summary),
                                                " ".join(r.primary_outcome_measures)]),

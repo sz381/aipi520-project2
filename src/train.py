@@ -166,22 +166,33 @@ def main():
         pt = make_model(tree, params[tree]).fit(train[c], train.y).predict_proba(test[c])[:, 1]
         return pt, (1 - w) * pt + w * TextModel(text_c).fit(train).predict(test)
 
+    # calibrate or not? decided on validation only: Platt fit on 4/5 of the validation
+    # forecasts, scored on the other 1/5 (5 folds), against the raw blend on the same trials
+    cal_cv = np.zeros(len(va))
+    for a, b in StratifiedKFold(5, shuffle=True, random_state=RANDOM_STATE).split(va, va.y):
+        cal_cv[b] = fit_platt(val_p["final"][a], va.y.values[a]).predict_proba(logit(val_p["final"][b]))[:, 1]
+    val_brier = {"raw": brier_score_loss(va.y, val_p["final"]), "platt_cv": brier_score_loss(va.y, cal_cv)}
+    use_platt = val_brier["platt_cv"] < val_brier["raw"]
     R["final_model"] = {"tree": tree, "tree_params": params[tree], "text_C": text_c, "text_weight": w,
-                        "calibration": "Platt scaling fit on forward-in-time forecasts (validation years for evaluation, test years for deployment)", "all_params": params}
+                        "calibration_choice": {"validation_brier": val_brier, "use_platt": bool(use_platt)},
+                        "all_params": params}
     R["models"] = {k: {"val_auc": roc_auc_score(va.y, val_p[k]), **metrics(te.y, test_p[k]),
                        **bootstrap_ci(te.y.values, test_p[k], groups_te)}
                    for k in ["logreg", "rf", "hgb", "text", "final"]}
     R["models"]["final"]["ci_resampling_trials_not_drugs"] = bootstrap_ci(te.y.values, test_p["final"])
     R["models"]["base_rate"] = {"roc_auc": 0.5, "pr_auc": float(te.y.mean()),
                                 "brier": brier_score_loss(te.y, np.full(len(te), trva.y.mean()))}
-    # probability calibration (Platt) fit the temporal way: on validation-year forecasts made by
-    # the train-only models (random-fold predictions are too optimistic -> overconfident)
+    # Platt fit on all validation-year forecasts (temporal); used only if the validation
+    # check above says it helps. Both versions are reported on test.
     platt = fit_platt(val_p["final"], va.y)
     p_raw = test_p["final"]
-    test_p["final"] = platt.predict_proba(logit(p_raw))[:, 1]
+    p_platt = platt.predict_proba(logit(p_raw))[:, 1]
+    test_p["final"] = p_platt if use_platt else p_raw
     R["models"]["final"]["brier_uncalibrated"] = brier_score_loss(te.y, p_raw)
+    R["models"]["final"]["brier_platt"] = brier_score_loss(te.y, p_platt)
     R["models"]["final"]["brier"] = brier_score_loss(te.y, test_p["final"])
     R["calibration_uncalibrated"] = calibration(te.y, p_raw)
+    R["calibration_platt"] = calibration(te.y, p_platt)
     p = test_p["final"]
     R["hit_rates"] = {"by_quintile": quintile_rates(te.y, p),
                       "top10": float(te.y.values[np.argsort(-p)[: len(p) // 10]].mean())}
@@ -189,7 +200,8 @@ def main():
     f = R["models"]["final"]
     print(f"  final = {tree} + text (w={w}): test AUC {f['roc_auc']:.3f} "
           f"[{f['roc_auc_ci'][0]:.3f}-{f['roc_auc_ci'][1]:.3f}, drug-cluster bootstrap], PR-AUC {f['pr_auc']:.3f}, "
-          f"Brier {f['brier']:.3f} (uncalibrated {f['brier_uncalibrated']:.3f}) | single-feature baseline "
+          f"Brier {f['brier']:.3f} (raw {f['brier_uncalibrated']:.3f}, Platt {f['brier_platt']:.3f}; "
+          f"validation chose {'Platt' if use_platt else 'raw'}: {val_brier}) | single-feature baseline "
           f"{R['baseline_single_feature']['roc_auc']:.3f} ({best_feat})")
 
     # ---- interpretation (structured tree model)
@@ -224,6 +236,12 @@ def main():
     early = trva[trva.start_date < LABELS_BY_2015_BEFORE]
     c_ed = [c for c in cols if not c.startswith(EDITABLE)]
     onc = te.disease__oncology.values == 1
+    on_time = te.registered_days_after_start.values <= 30   # registered within a month of the start
+    # sensitivity: also use labelled-period trials with other final statuses (unknown, active, ...)
+    L2 = pd.concat([L, F[F.set == "status_check"]]).reset_index(drop=True)
+    tr2, va2, te2 = split(L2)
+    dev2 = pd.concat([tr2, va2])
+    dev2 = dev2[~shares_drug(dev2, te2)]
     R["checks"] = {
         "temporal_drug_grouped": both(test_p[tree], p),
         "temporal_not_grouped": both(*fit_both(trva_all, te)),
@@ -232,25 +250,31 @@ def main():
         "train_labels_decided_by_2015": {"n_train": len(early), **both(*fit_both(early, te))},
         "without_editable_fields": both(*fit_both(trva, te, c_ed)),
         "with_actual_enrollment": both(*fit_both(trva, te, cols + ["leak_enrollment"])),
+        "registered_within_30_days": {"n": int(on_time.sum()), "rate": float(te.y[on_time].mean()),
+                                      **both(test_p[tree][on_time], p[on_time], te.y[on_time])},
+        "registered_later": {"n": int((~on_time).sum()), "rate": float(te.y[~on_time].mean()),
+                             **both(test_p[tree][~on_time], p[~on_time], te.y[~on_time])},
+        "with_other_status_trials": {"n_added": int((F.set == "status_check").sum()), "n_test": len(te2),
+                                     **both(*fit_both(dev2, te2), te2.y)},
         "oncology": {"n": int(onc.sum()), "rate": float(te.y[onc].mean()), **both(test_p[tree][onc], p[onc], te.y[onc])},
         "non_oncology": {"n": int((~onc).sum()), "rate": float(te.y[~onc].mean()),
                          **both(test_p[tree][~onc], p[~onc], te.y[~onc])},
     }
     for k, v in R["checks"].items():
         if isinstance(v, dict):
-            print(f"  check {k:26s} tree {v['tree']:.3f}  final {v['final']:.3f}" + (f"  (n_train={v['n_train']})" if "n_train" in v else ""))
-    pd.DataFrame({"nct_id": te.nct_id, "y": te.y, "final": p, "final_uncalibrated": p_raw,
+            print(f"  check {k:28s} tree {v['tree']:.3f}  final {v['final']:.3f}" + (f"  (n_train={v['n_train']})" if "n_train" in v else ""))
+    pd.DataFrame({"nct_id": te.nct_id, "y": te.y, "final": p, "final_uncalibrated": p_raw, "final_platt": p_platt,
                   **{k: test_p[k] for k in ["logreg", "rf", "hgb", "text"]}}) \
         .to_csv(RESULTS_DIR / "test_predictions.csv", index=False)
 
     # ---- deployment: refit on every labelled trial, score today's open Phase 3s
     tree_all = make_model(tree, params[tree]).fit(L[cols], L.y)
     text_all = TextModel(text_c).fit(L)
-    # same idea for deployment: the 2015-17 forecasts of the train+val models are a genuine
-    # forward-in-time holdout, so the deployment calibration is fit on them
-    platt_all = fit_platt(p_raw, te.y)
     raw = (1 - w) * tree_all.predict_proba(S[cols])[:, 1] + w * text_all.predict(S)
-    S["probability_at_start"] = platt_all.predict_proba(logit(raw))[:, 1]
+    if use_platt:
+        # the 2015-17 forecasts are a forward-in-time holdout: fit the deployment calibration there
+        raw = fit_platt(p_raw, te.y).predict_proba(logit(raw))[:, 1]
+    S["probability_at_start"] = raw
     as_of = pd.read_parquet(TRIALS_PARQUET, columns=["first_submitted"]).first_submitted.max()
     window = pd.Timedelta(days=round(365.25 * WINDOW_YEARS))
     S = S[S.overall_status.isin(ONGOING) & (S.start_date <= as_of) & (S.start_date + window > as_of)] \
