@@ -3,7 +3,7 @@
 Prediction time = the later of the trial's start and its registration (the first day
 it is publicly visible). Every history feature uses only what was public by then:
 history counts only look at trials that had started AND been publicly registered
-earlier (about 12% of earlier trials were registered only after a later trial had
+earlier (about 15% of earlier trials were registered only after a later trial had
 started), and the sponsor / condition track records only count earlier Phase 3s
 (public >= 3 years before) whose FDA approval had already happened by then.
 

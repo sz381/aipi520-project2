@@ -48,7 +48,7 @@ For context only (different labels, data and metrics, so not directly comparable
 
 ## Features (76, computed as of the prediction time)
 
-Prediction time = the later of the trial’s start date and its registration date: 44% of labelled trials were registered after they started (4% more than a month after), so on their start day they were not yet visible. History counts use only earlier trials that had both started **and been registered** by the prediction time (about 12% of earlier trials were registered only later). A trial whose drug was approved before the prediction time has no open question and is left out. The trial’s **own** design and text fields are today’s version of the record, not the version at registration.
+Prediction time = the later of the trial’s start date and its registration date: 44% of labelled trials were registered after they started (19% more than a month after), so on their start day they were not yet visible. History counts use only earlier trials that had both started **and been registered** by the prediction time (about 15% of earlier trials were registered only later). A trial whose drug was approved before the prediction time has no open question and is left out. The trial’s **own** design and text fields are today’s version of the record, not the version at registration.
 
 | Group | Examples | Why |
 |---|---|---|
@@ -66,7 +66,7 @@ Deliberately **not** used: actual enrollment, trial status and posted results (k
 ## Models and evaluation
 
 - Temporal split, **grouped by drug**. The test drugs are held out first: every 2005–14 trial of a drug that appears in the 2015–17 test set is removed (2,719 → 2,424 development trials). Inside the development set, every choice (hyper-parameters, best tree model, text weight, calibration, baseline feature) is made on the validation years (402 trials), training on ≤2012 trials of other drugs (1,801); then models are refit on the whole development set and the test years are scored **once**.
-- Why grouped: trials of the same drug share one outcome, and a 2012 trial’s label can be decided in 2016, after a 2015 test trial of the same drug started. Without grouping, 186 of 870 test trials would have their drug in train or validation, and the training label of the same drug alone predicts their test label with AUC 0.94; 140 of them share their drug with the validation set, which picks the settings.
+- Why grouped: trials of the same drug share one outcome, and a 2012 trial’s label can be decided in 2016, after a 2015 test trial of the same drug started. Without grouping, 186 of 870 test trials would have their drug in train or validation, and the training label of the same drug alone predicts their test label with AUC 0.92; 140 of them share their drug with the validation set, which picks the settings.
 - What this is: a backtest on matured labels. Labels of *other* drugs in training can still be decided after 2015, so it is not a forecast made with only what was known on 2015-01-01; a check that refits only on labels decided by 2015 is reported below.
 - Gradient boosting, random forest and logistic regression on the structured features, a TF-IDF text model, and a blend of the best tree model with the text model.
 - Probabilities: two versions are reported.
@@ -115,7 +115,7 @@ Test-trial forecasts come from models trained and tuned only on trials started u
 - The label is **drug-level**: a trial counts as a success if its drug was approved, even if the approval rested on a different trial or indication.
 - FDA only: approvals elsewhere count as failures, which is why the cohort needs a US site. CBER products are excluded.
 - Name matching is imperfect. Code-name collisions (AT1001 was used for two different drugs) can mark a new drug as already approved; such trials drop out rather than being mislabelled.
-- Registry records are edited after the fact (25% of approved trials’ records carry a brand name that did not exist when the trial started, e.g. “Repatha” in a 2013 trial; 0.5% of the others). Drug names are removed from the text and the name count is not a feature, but other fields (summary, outcomes, sites) may also have been edited; without the historical record versions this cannot be checked.
+- Registry records are edited after the fact (25% of approved trials’ records carry a brand name that did not exist when the trial started, e.g. “Repatha” in a 2013 trial; 0.6% of the others). Drug names are removed from the text and the name count is not a feature, but other fields (summary, outcomes, sites) may also have been edited; without the historical record versions this cannot be checked.
 - Synonyms are learned from today’s records, which include names added later. This helps the label (more trials matched to their FDA approval), and it may link a drug’s earlier trials more completely when the drug was approved.
 - Probabilities are over-confident on test (see above): use them to rank, not as odds.
 - The evaluation is a backtest on matured labels, not a strict forecast as of 2015 (see Checks).
