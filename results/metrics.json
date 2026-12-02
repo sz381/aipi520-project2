@@ -460,5 +460,25 @@
     "n": 945,
     "mean_probability_at_start": 0.4475510769444021,
     "mean_probability_now": 0.367702254226219
+  },
+  "interpretation": {
+    "model": "final_blend",
+    "baseline_roc_auc": 0.7643626697304026,
+    "text_weight": 0.5,
+    "n_repeats": 10,
+    "method": "permutation importance of fixed fitted models, raw blend ROC-AUC",
+    "structured_scope": "one feature at a time",
+    "text_scope": "all trial text shuffled together as one input group",
+    "error_bars": "standard deviation across permutations, not confidence intervals"
+  },
+  "ablation_change_when_removed_final": {
+    "design": -2.8159336791344636e-05,
+    "sponsor": 0.000349175776212185,
+    "geo": 0.0033115380066569555,
+    "disease": -0.010283789796182718,
+    "drug": -0.08099188447913674,
+    "elig": 0.0054629113375122,
+    "time": 0.0011320053390102558,
+    "text": -0.0069835155242423674
   }
 }

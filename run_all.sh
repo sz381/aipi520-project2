@@ -8,4 +8,4 @@ $PY -I src/fda.py          # ~5 s     Drugs@FDA -> first approval date per drug
 $PY -I src/cohort.py       # ~30 s    Phase 3 trials, new drugs, FDA labels
 $PY src/features.py        # ~40 s    time-safe features
 $PY src/train.py           # ~5 min   models, checks, pipeline forecasts
-$PY src/figures.py         # ~10 s    results/fig1-7
+$PY src/figures.py         # ~10 s    results/fig1-8

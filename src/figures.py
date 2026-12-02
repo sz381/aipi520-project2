@@ -1,7 +1,7 @@
 """Step 6: figures (slide-ready, light background, large type).
 
 Reads results/metrics.json, test_predictions.csv, importance.csv, pipeline_forecasts.csv.
-Out:  results/fig1_models.png ... fig7_pipeline.png
+Out:  results/fig1_models.png ... fig8_model_inputs.png
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 
 from common import FEATURES_PARQUET, RESULTS_DIR
+from model_inputs_figure import plot_model_inputs
 
 SURFACE, INK, INK2, MUTED, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#a3a29b", "#e6e5e1"
 BLUE, ORANGE, AQUA = "#2a78d6", "#eb6834", "#1baf7a"
@@ -106,8 +107,40 @@ def label_bars(ax, bars, fmt):
                 ha="center", color=INK2, fontsize=13)
 
 
+def plot_drivers():
+    """Explain the final blend; separate the whole text input from single features."""
+    importance = pd.read_csv(RESULTS_DIR / "importance.csv")
+    if not importance.model.eq("final_blend").all():
+        raise ValueError("Run explain.py or train.py to generate final-blend importance first")
+    structured = importance[importance.input_kind == "structured_feature"].nlargest(10, "importance")
+    text = importance[importance.input_kind == "text_group"]
+    shown = pd.concat([structured, text])
+    fig, ax = plt.subplots(figsize=(10.8, 6.8))
+    yy = np.r_[np.arange(len(structured)), len(structured) + 0.7]
+    ax.barh(yy, shown.importance, xerr=shown["std"], height=0.6,
+            color=[BLUE] * len(structured) + [AQUA],
+            error_kw={"ecolor": INK2, "elinewidth": 1, "capsize": 0})
+    labels = [pretty(f) for f in structured.feature] + ["Text: all trial text (group)"]
+    ax.set_yticks(yy, labels)
+    ax.invert_yaxis()
+    ax.grid(axis="y", visible=False)
+    ax.axvline(0, color=INK2, lw=1)
+    ax.axhline(len(structured) - 0.15, color=GRID, lw=1, ls="--")
+    ax.set_xlabel("Drop in final-blend test AUC when input is shuffled")
+    ax.set_title("What drives the final blend")
+    fig.tight_layout(rect=(0, 0.09, 1, 1))
+    fig.text(0.5, 0.025,
+             "Text is shuffled as one group; other rows are single features.\n"
+             "Bars show mean AUC drop; error bars show SD across 10 shuffles.",
+             ha="center", color=INK2, fontsize=10)
+    fig.savefig(RESULTS_DIR / "fig4_drivers.png", dpi=200)
+    plt.close(fig)
+    print("wrote fig4_drivers.png")
+
+
 def main():
     M = json.load(open(RESULTS_DIR / "metrics.json"))
+    plot_model_inputs(M)
     base_rate = M["data"]["approval_rate"]["test"]
 
     # ---- fig1: model comparison, test ROC-AUC with 95% CI
@@ -166,19 +199,8 @@ def main():
     ax.legend(loc="upper left", fontsize=12)
     save(fig, "fig3_calibration.png")
 
-    # ---- fig4: what drives the prediction
-    imp = pd.read_csv(RESULTS_DIR / "importance.csv").head(10)
-    fig, ax = plt.subplots(figsize=(10, 6))
-    yy = np.arange(len(imp))
-    ax.barh(yy, imp.importance, xerr=imp["std"], height=0.6, color=BLUE,
-            error_kw={"ecolor": INK2, "elinewidth": 1, "capsize": 0})
-    ax.set_yticks(yy, [pretty(f) for f in imp.feature])
-    ax.invert_yaxis()
-    ax.grid(axis="y", visible=False)
-    ax.axvline(0, color=INK2, lw=1)
-    ax.set_xlabel("Drop in test AUC when the feature is shuffled")
-    ax.set_title("What drives the prediction")
-    save(fig, "fig4_drivers.png")
+    # ---- fig4: final-blend importance, including the whole text input
+    plot_drivers()
 
     # ---- fig5: label sanity check
     lc = M["label_check"]

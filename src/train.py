@@ -33,12 +33,12 @@ import re
 
 import numpy as np
 import pandas as pd
-from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
 from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
 
 from common import FEATURES_PARQUET, RANDOM_STATE, RESULTS_DIR, TRIALS_PARQUET, WINDOW_YEARS
+from explain import blend_ablation, blend_importance
 from modeling import (GROUPS, TEXT_C, TextModel, bootstrap_ci, drug_clusters, feature_cols, make_model,
                       shares_drug, split, tune)
 
@@ -146,11 +146,12 @@ def main():
                                     "pr_auc": average_precision_score(te.y, base_te)}
 
     # ---- models: tuned on validation, refit on train+val, scored once on test
-    params, val_p, test_p = {}, {}, {}
+    params, val_p, test_p, fitted_models = {}, {}, {}, {}
     for kind in ["logreg", "rf", "hgb"]:
         _, params[kind] = tune(kind, tr, va, cols)
         val_p[kind] = make_model(kind, params[kind]).fit(tr[cols], tr.y).predict_proba(va[cols])[:, 1]
-        test_p[kind] = make_model(kind, params[kind]).fit(trva[cols], trva.y).predict_proba(te[cols])[:, 1]
+        fitted_models[kind] = make_model(kind, params[kind]).fit(trva[cols], trva.y)
+        test_p[kind] = fitted_models[kind].predict_proba(te[cols])[:, 1]
         print(f"  {kind:6s} val {roc_auc_score(va.y, val_p[kind]):.3f} test {roc_auc_score(te.y, test_p[kind]):.3f}")
     text_c = max(TEXT_C, key=lambda C: roc_auc_score(va.y, TextModel(C).fit(tr).predict(va)))
     val_p["text"] = TextModel(text_c).fit(tr).predict(va)
@@ -204,14 +205,14 @@ def main():
           f"validation chose {'Platt' if use_platt else 'raw'}: {val_brier}) | single-feature baseline "
           f"{R['baseline_single_feature']['roc_auc']:.3f} ({best_feat})")
 
-    # ---- interpretation (structured tree model)
-    m = make_model(tree, params[tree]).fit(trva[cols], trva.y)
-    pi = permutation_importance(m, te[cols], te.y, scoring="roc_auc", n_repeats=10,
-                                random_state=RANDOM_STATE, n_jobs=-1)
-    imp = pd.DataFrame({"feature": cols, "importance": pi.importances_mean, "std": pi.importances_std})
-    lr = make_model("logreg", params["logreg"]).fit(trva[cols], trva.y)
-    imp["logreg_coef_std"] = lr[-1].coef_[0][: len(cols)]
-    imp.sort_values("importance", ascending=False).to_csv(RESULTS_DIR / "importance.csv", index=False)
+    # ---- interpretation: perturb inputs and score the final tree + text blend
+    m = fitted_models[tree]
+    imp, R["interpretation"] = blend_importance(m, test_p["text"], te, cols, w)
+    imp.to_csv(RESULTS_DIR / "importance.csv", index=False)
+    R["ablation_change_when_removed_final"] = blend_ablation(
+        trva, te, cols, tree, params[tree], test_p["text"], w, test_p[tree],
+        R["interpretation"]["baseline_roc_auc"])
+    # Keep the earlier tree-only ablations explicitly separate for comparison.
     R["ablation_change_when_removed"] = {}
     for g in GROUPS:
         c = feature_cols(L, [x for x in GROUPS if x != g])

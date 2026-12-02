@@ -99,7 +99,9 @@ Reading:
 - The Completed/Terminated restriction does not drive the result: adding the other final statuses gives 0.779.
 - The refit on labels decided by 2015 is lower (0.687), but (a) it trains on 531 trials instead of 2,424, so “less data” and “no later labels” cannot be separated, and (b) its hyper-parameters and blend weight come from the main tuning, which used validation labels decided up to 2022. It is a check on the age of the training labels, **not** a full strict backtest; that would also need tuning on labels known by 2015, leaving too few trials.
 
-Feature-group ablation (gradient boosting): removing **drug history** costs 0.11 AUC; every other group changes it by 0.01 or less.
+Figure 4 explains the **final tree + text blend**: each structured feature is shuffled individually while text predictions stay fixed; all trial text is shuffled together as a separate input group. Error bars are standard deviations over 10 shuffles, not confidence intervals. The text group contains many TF-IDF features, so its importance is not a comparison with an equally sized structured input. Shuffling text reduces the blend's AUC by about 0.029 on average.
+
+Feature-group ablation with the selected settings held fixed: removing **drug history** and refitting the structured component costs the final blend 0.081 AUC (tree-only drop: 0.108). Removing text and using the tree alone costs 0.007 AUC. Individual permutation importance and feature-group ablation answer different questions: the former perturbs a fitted model, while the latter removes inputs and refits. These effects are not causal evidence.
 
 ## Using it: one trial in, one probability out
 
@@ -153,13 +155,15 @@ Then, from the repository root: `./run_all.sh` (about 8 minutes). Scripts that r
 │   ├── features.py       time-safe features
 │   ├── modeling.py       split, drug clusters, models, tuning, text model, bootstrap
 │   ├── train.py          training, evaluation, checks, calibration, pipeline forecasts
-│   ├── figures.py        results/fig1-7
+│   ├── explain.py        final-blend importance and ablation from saved model settings
+│   ├── figures.py        results/fig1-8
+│   ├── model_inputs_figure.py model-input dot matrix (can run independently)
 │   └── predict.py        look up a trial's forecast
-├── results/              metrics.json, test_predictions.csv, importance.csv, pipeline_forecasts.csv, fig1-7
+├── results/              metrics.json, test_predictions.csv, importance.csv, pipeline_forecasts.csv, fig1-8
 └── data/                 raw XML, derived tables and the FDA download (gitignored)
 ```
 
-Figures: `fig1_models` (model comparison), `fig2_hit_rates` (approval rate by fifth of forecast), `fig3_calibration`, `fig4_drivers` (permutation importance), `fig5_label_check`, `fig6_checks` (all for the final model), `fig7_pipeline` (top 15 drugs in today’s running Phase 3s, highest trial forecast per drug).
+Figures: `fig1_models` (model comparison), `fig2_hit_rates` (approval rate by fifth of forecast), `fig3_calibration`, `fig4_drivers` (final-blend permutation importance, including text as a group), `fig5_label_check`, `fig6_checks` (all for the final model), `fig7_pipeline` (top 15 drugs in today’s running Phase 3s, highest trial forecast per drug), `fig8_model_inputs` (dot matrix showing each model’s inputs). Generate the dot matrix alone with `python src/model_inputs_figure.py`. Recompute only the final-blend interpretation and figure 4 with `python src/explain.py`; this reuses saved settings and verifies that reconstructed test predictions match the reported results before updating interpretation outputs.
 
 ## AI use
 
