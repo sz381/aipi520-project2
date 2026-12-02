@@ -1,9 +1,3 @@
-# Local exploration archive (not part of the submission)
-claude_trials/
-
-# Personal notes / writeup material (not part of the submission)
-notes/
-
 # Data (ClinicalTrials.gov dump is ~18 GB: raw XML, zip, and anything derived from it)
 data/
 *.zip
